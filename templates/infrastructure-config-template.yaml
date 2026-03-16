@@ -1,0 +1,250 @@
+# Infrastructure Configuration Template
+#
+# Configuration skeleton for deploying an agent-facing tool service
+# to a cloud environment. Replace placeholder values with your
+# environment-specific settings.
+#
+# Covers all layers: Tool Access Gateway, Tool Service Runtime,
+# Access Control, Processing, Data, and Networking.
+#
+# Multi-cloud note: This template is provider-agnostic. Specific
+# service names (e.g., Lambda vs Azure Functions) are noted in comments.
+# See docs/architecture.md for the full AWS/Azure mapping.
+#
+# Usage: Copy this file as your infrastructure configuration input.
+# This is a template artifact — not executable configuration.
+
+# =====================================================================
+# Environment
+# =====================================================================
+environment:
+  name: production           # development | staging | production
+  account: "YOUR_CLOUD_ACCOUNT_ID"   # Cloud account/subscription ID (replace)
+  region: us-east-1          # Deployment region (replace)
+  cloud_provider: aws        # aws | azure (affects service selection)
+
+# =====================================================================
+# Tool Access Gateway Layer
+# =====================================================================
+tool_access_gateway:
+  enabled: true
+  oauth2:
+    provider_url: "https://auth.example.com"           # OAuth2 identity provider URL (replace)
+    token_endpoint: "https://auth.example.com/oauth2/token"  # Token endpoint (replace)
+    jwks_uri: "https://auth.example.com/.well-known/jwks.json"  # JWKS endpoint for token validation (replace)
+    allowed_scopes:
+      - search:read
+      - docs:read
+    audience: "tool-service"             # Expected audience claim (replace)
+    token_expiration_tolerance_seconds: 30  # Clock skew tolerance
+  # AWS: API Gateway + Cognito User Pool
+  # Azure: API Management + Azure AD (Entra ID)
+
+  token_vault:
+    rotation_schedule: "rate(24 hours)"  # How often to rotate outbound credentials
+    credential_type: cloud_native_signing  # Type of outbound credential for API Gateway auth
+    encryption: managed_kms              # Encryption method for stored credentials
+    audit_logging: true                  # Log all credential access events
+    revocation:
+      enabled: true
+      mechanism: immediate               # immediate | scheduled
+  # AWS: Secrets Manager with Lambda-based rotation
+  # Azure: Key Vault with event-driven rotation policy
+
+  routing:
+    target: tool_service_runtime         # Route authenticated requests to Tool Service Runtime
+    tls: required                        # HTTPS only
+    health_check:
+      path: /gateway/healthz
+      interval_seconds: 30
+
+  tags:
+    component: tool-access-gateway
+    environment: production
+
+# =====================================================================
+# Tool Service Runtime Layer
+# =====================================================================
+tool_service_runtime:
+  registry:
+    url: "YOUR_REGISTRY_URL"             # Container registry URL (replace)
+    image_name: tool-service             # Image name (replace)
+    image_tag: latest                    # Image tag (replace; use digest in production)
+    # image_digest: "sha256:..."         # Uncomment for production (pin by digest)
+    image_scanning: true                 # Scan images on push
+    lifecycle:
+      retain_image_count: 10             # Keep last N images
+  # AWS: ECR (Elastic Container Registry)
+  # Azure: ACR (Azure Container Registry)
+
+  runtime:
+    cpu_units: 512                       # CPU units (e.g., 512 = 0.5 vCPU)
+    memory_mb: 1024                      # Memory limit
+    restart_policy: on-failure           # always | on-failure | never
+    health_check:
+      path: /healthz
+      interval_seconds: 30
+      timeout_seconds: 5
+      unhealthy_threshold: 3
+    logging:
+      format: structured_json
+      destination: centralized           # centralized log collector
+  # AWS: ECS on Fargate
+  # Azure: Azure Container Instances / AKS
+
+  credential_injection:
+    source: token_vault                  # Credentials injected from Token Vault
+    # Never embed credentials in image or environment variables
+    refresh_interval_seconds: 3600       # How often to refresh credentials from vault
+
+  tags:
+    component: tool-service-runtime
+    environment: production
+
+# =====================================================================
+# Networking Layer
+# =====================================================================
+foundation:
+  virtual_network:
+    cidr: "10.0.0.0/16"
+    availability_zones: 2
+    nat_gateways: 1          # Set to 2+ for production HA
+    # Subnet allocation:
+    # - Public subnets:  /24 each (NAT gateway, load balancer if needed)
+    # - Private subnets: /20 each (serverless compute, filesystem mount targets)
+  # AWS: VPC + subnets + NAT Gateway
+  # Azure: VNet + subnets + NAT Gateway
+
+  tags:
+    project: tool-service
+    environment: production
+    owner: platform-team      # Replace with your team
+
+# =====================================================================
+# Data Layer
+# =====================================================================
+storage:
+  durable_storage:
+    name_suffix: indexes         # Naming convention: {account}-{region}-{suffix}
+    versioning: true
+    encryption: AES256            # Or provider-managed KMS
+    lifecycle:
+      transition_to_cold_days: 90
+      expire_noncurrent_days: 365
+  # AWS: S3
+  # Azure: Azure Blob Storage
+
+  shared_filesystem:
+    performance_mode: general     # or high-throughput
+    throughput_mode: bursting     # or provisioned
+    # provisioned_throughput_mibps: 100  # Uncomment if using provisioned mode
+    encryption_at_rest: true
+    encryption_in_transit: true
+  # AWS: EFS (Elastic File System)
+  # Azure: Azure Files NFS
+
+  replication:
+    schedule: "rate(1 hour)"      # How often to sync durable -> hot cache
+    options:
+      overwrite_mode: always
+      verify_mode: transferred_files_only
+      log_level: transfer         # off | basic | transfer
+  # AWS: DataSync
+  # Azure: AzCopy (scheduled via Logic App)
+
+# =====================================================================
+# Processing Layer
+# =====================================================================
+compute:
+  serverless_function:
+    runtime: compiled_binary      # Compiled language recommended for cold starts
+    architecture: arm64           # ARM preferred for cost efficiency
+    memory_mb: 2048               # Tune based on index size and query complexity
+    timeout_seconds: 30
+    max_concurrency: 50           # Max concurrent executions
+    # provisioned_concurrency: 5  # Uncomment to reduce cold starts
+    environment:
+      INDEX_PATH: /mnt/indexes
+      LOG_LEVEL: info             # debug | info | warn | error
+      # PAGINATION_TABLE auto-resolved from stack outputs
+  # AWS: Lambda (compiled binary on ARM, EFS mount)
+  # Azure: Azure Functions (custom handler on ARM, Azure Files NFS mount)
+
+  api_gateway:
+    stage: prod
+    auth: cloud_native            # Cloud-native auth (second layer — authenticates Tool Service Runtime)
+    # Note: This is Layer 2 auth. External client OAuth2 is handled by Tool Access Gateway (Layer 1).
+    throttling:
+      rate_limit: 100             # Requests per second (steady state)
+      burst_limit: 200            # Maximum burst
+    logging:
+      access_log: true
+      execution_log: false        # Enable for debugging only (verbose)
+  # AWS: API Gateway (REST) with IAM Auth (SigV4)
+  # Azure: API Management with Managed Identity
+
+  pagination_store:
+    name_suffix: pagination-cursors
+    ttl_seconds: 900              # 15 minutes; cursors expire after this
+    billing_mode: on_demand
+  # AWS: DynamoDB (TTL attribute)
+  # Azure: Cosmos DB Table API (TTL policy)
+
+# =====================================================================
+# Access Control Layer (optional — for external agent platforms)
+# =====================================================================
+access_control:
+  enabled: false                  # Set to true if external clients need additional token-based access
+  token_auth:
+    scopes:
+      - search:read
+      - docs:read
+  usage_plan:
+    rate_limit: 50
+    burst_limit: 100
+    daily_quota: 10000
+  client_keys:
+    - name: agent-platform-1      # Replace with actual client names
+    - name: agent-platform-2
+
+# =====================================================================
+# Monitoring
+# =====================================================================
+monitoring:
+  logging:
+    retention_days: 30            # 7 | 14 | 30 | 60 | 90 | 180 | 365
+    sources:
+      - tool_access_gateway
+      - tool_service_runtime
+      - api_gateway
+      - serverless_function
+      - token_vault
+  # AWS: CloudWatch Logs
+  # Azure: Azure Monitor / Log Analytics
+  alarms:
+    error_rate:
+      threshold_percent: 5
+      evaluation_periods: 3
+      period_seconds: 300
+    latency_p99:
+      threshold_ms: 5000
+      evaluation_periods: 3
+      period_seconds: 300
+    throttle_count:
+      threshold: 10
+      evaluation_periods: 1
+      period_seconds: 60
+    token_vault_rotation_failure:
+      threshold: 1
+      evaluation_periods: 1
+      period_seconds: 300
+    container_health_check_failure:
+      threshold: 3
+      evaluation_periods: 2
+      period_seconds: 60
+    gateway_auth_failure_rate:
+      threshold_percent: 10       # High auth failure rate may indicate attack
+      evaluation_periods: 2
+      period_seconds: 300
+  # AWS: CloudWatch Alarms
+  # Azure: Azure Monitor Alerts

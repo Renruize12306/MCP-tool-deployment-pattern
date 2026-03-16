@@ -1,0 +1,37 @@
+%%{init: {'theme': 'base', 'flowchart': {'padding': 30, 'nodeSpacing': 20, 'rankSpacing': 30}, 'themeVariables': { 'primaryColor': '#E8F4FD', 'primaryBorderColor': '#2196F3', 'lineColor': '#546E7A', 'textColor': '#263238', 'fontSize': '13px'}}}%%
+
+graph TD
+    C1["<b>External Agents / Clients</b><br/>AI Agents, IDE Extensions, Platforms"]
+
+    subgraph L1["Layer 1: Inbound Auth"]
+        direction LR
+        GW["OAuth2 Validation + Routing<br/>───────────────────<br/>AWS: API Gateway + Cognito<br/>Azure: APIM + Entra ID"]
+        VAULT["Token Vault<br/>───────────────────<br/>AWS: Secrets Manager<br/>Azure: Key Vault"]
+    end
+
+    RT["<b>Tool Service Container</b><br/>Protocol: MCP / REST / gRPC<br/>───────────────────<br/>AWS: ECS on Fargate<br/>Azure: Container Instances / AKS"]
+
+    subgraph L2["Layer 2: Cloud Backend"]
+        direction TB
+        AUTH["Backend Auth + Routing<br/>───────────────────<br/>AWS: API GW + IAM SigV4<br/>Azure: APIM + Managed Identity"]
+        COMP["Serverless Compute<br/>───────────────────<br/>AWS: Lambda + EFS<br/>Azure: Functions + Azure Files"]
+        STOR["Storage<br/>───────────────────<br/>AWS: S3 + EFS + DynamoDB<br/>Azure: Blob + Azure Files + Cosmos DB"]
+        AUTH --> COMP --> STOR
+    end
+
+    C1 -- "OAuth2 token" --> GW
+    VAULT -- "credentials" --> RT
+    RT -- "cloud-native auth<br/>AWS: SigV4 | Azure: Managed ID" --> AUTH
+
+    style L1 fill:#E1F5FE,stroke:#0288D1,stroke-width:2px,color:#01579B
+    style L2 fill:#E8F5E9,stroke:#4CAF50,stroke-width:2px,color:#1B5E20
+
+    classDef clientStyle fill:#E8F4FD,stroke:#2196F3,stroke-width:2px,color:#0D47A1
+    classDef gwStyle fill:#BBDEFB,stroke:#0288D1,stroke-width:1px,color:#01579B
+    classDef rtStyle fill:#F3E5F5,stroke:#9C27B0,stroke-width:2px,color:#4A148C
+    classDef beStyle fill:#C8E6C9,stroke:#4CAF50,stroke-width:1px,color:#1B5E20
+
+    class C1 clientStyle
+    class GW,VAULT gwStyle
+    class RT rtStyle
+    class AUTH,COMP,STOR beStyle
